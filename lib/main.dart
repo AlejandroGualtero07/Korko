@@ -248,6 +248,7 @@ class _MainScreenState extends State<MainScreen> {
   final Random _random = Random();
 
   Process? _linuxAudioProc;
+  bool _manualStopLinux = false;
   String? _lastLinuxFilePath;
 
   StreamSubscription<Duration>? _positionSub;
@@ -299,7 +300,8 @@ class _MainScreenState extends State<MainScreen> {
 
   bool _isSongLiked(SongItem song) => _favoriteKeys.contains(_songKey(song));
 
-  Future<void> _stopLinuxAudio() async {
+  Future<void> _stopLinuxAudio({bool manual = true}) async {
+    _manualStopLinux = manual;
     final proc = _linuxAudioProc;
     _linuxAudioProc = null;
     if (proc != null) {
@@ -317,7 +319,8 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _playLinuxFile(String filePath) async {
-    await _stopLinuxAudio();
+    await _stopLinuxAudio(manual: true);
+    _manualStopLinux = false;
     _lastLinuxFilePath = filePath;
     final proc = await Process.start(
       '/usr/bin/mpv',
@@ -333,11 +336,20 @@ class _MainScreenState extends State<MainScreen> {
     if (!mounted) return;
     setState(() => _isPlaying = true);
 
-    unawaited(proc.exitCode.then((_) {
+    unawaited(proc.exitCode.then((exitCode) {
       if (!mounted) return;
-      if (identical(_linuxAudioProc, proc)) {
-        _linuxAudioProc = null;
-        setState(() => _isPlaying = false);
+      if (!identical(_linuxAudioProc, proc)) return;
+      _linuxAudioProc = null;
+      setState(() => _isPlaying = false);
+
+      if (_manualStopLinux || _isLoadingAudio) return;
+      if (exitCode == 0) {
+        _recordCurrentListeningProgress(forceCompleted: true);
+        if (_isRepeatEnabled) {
+          unawaited(_replayCurrentSong());
+        } else {
+          unawaited(_playNextSong(autoPlay: true));
+        }
       }
     }));
   }
@@ -673,7 +685,7 @@ class _MainScreenState extends State<MainScreen> {
 
     try {
       if (Platform.isLinux) {
-        await _stopLinuxAudio();
+        await _stopLinuxAudio(manual: true);
       } else {
         try {
           await _player.stop();
@@ -764,7 +776,7 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _togglePlay() async {
     if (Platform.isLinux) {
       if (_isPlaying || _linuxAudioProc != null) {
-        await _stopLinuxAudio();
+        await _stopLinuxAudio(manual: true);
         if (mounted) setState(() => _isPlaying = false);
         return;
       }
@@ -810,7 +822,7 @@ class _MainScreenState extends State<MainScreen> {
 
     ++_loadToken;
     if (Platform.isLinux) {
-      await _stopLinuxAudio();
+      await _stopLinuxAudio(manual: true);
     } else {
       try {
         await _player.stop();
@@ -1076,7 +1088,7 @@ class _MainScreenState extends State<MainScreen> {
     _positionSub?.cancel();
     _durationSub?.cancel();
     _playerStateSub?.cancel();
-    unawaited(_stopLinuxAudio());
+    unawaited(_stopLinuxAudio(manual: true));
     _player.dispose();
     unawaited(_ytDlpService.cleanupTempFiles());
     super.dispose();
