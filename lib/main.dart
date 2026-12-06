@@ -702,7 +702,9 @@ class _MainScreenState extends State<MainScreen> {
           await _player.setLoopMode(
             _isRepeatEnabled ? LoopMode.one : LoopMode.off,
           );
-          final dur = await _player.setFilePath(filePath);
+          final dur = await _player
+              .setFilePath(filePath)
+              .timeout(const Duration(seconds: 15));
           if (token != _loadToken || !mounted) return;
           if (dur != null && dur > Duration.zero) {
             setState(() => _totalDuration = dur);
@@ -715,6 +717,14 @@ class _MainScreenState extends State<MainScreen> {
           debugPrint('[Korko] Error en just_audio: $e');
           if (mounted && token == _loadToken) {
             setState(() => _isPlaying = false);
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Error al reproducir "${song.title}" en el dispositivo.',
+                ),
+                duration: const Duration(seconds: 3),
+              ),
+            );
           }
         }
         return;
@@ -735,6 +745,14 @@ class _MainScreenState extends State<MainScreen> {
       debugPrint('[Korko] Error reproduciendo "${song.title}": $e');
       if (mounted && token == _loadToken) {
         setState(() => _isPlaying = false);
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              'Fallo al cargar "${song.title}". Revisa la conexión o reintenta.',
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
       }
     } finally {
       if (mounted && token == _loadToken) {

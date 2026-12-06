@@ -46,25 +46,37 @@ class YtDlpStreamService {
     }
   }
 
+  Future<ProcessResult> _runYtDlp(String query, String template, {bool useBraveCookies = true}) {
+    final args = <String>[
+      if (useBraveCookies) ...['--cookies-from-browser', 'brave'],
+      '-f',
+      'bestaudio[ext=m4a]/bestaudio',
+      '--no-playlist',
+      '--no-warnings',
+      '-o',
+      template,
+      query,
+    ];
+
+    return Process.run(
+      'yt-dlp',
+      args,
+      runInShell: false,
+    ).timeout(const Duration(seconds: 45));
+  }
+
   Future<String?> _fetchAudioLinux(String searchQuery) async {
     final query = 'ytsearch1:$searchQuery';
     const template = '/tmp/korko_track_%(ext)s';
 
     try {
-      debugPrint('[Korko Audio Linux] Buscando con yt-dlp: $query');
-      final res = await Process.run(
-        'yt-dlp',
-        [
-          '-f',
-          'bestaudio[ext=m4a]/bestaudio',
-          '--no-playlist',
-          '--no-warnings',
-          '-o',
-          template,
-          query,
-        ],
-        runInShell: false,
-      ).timeout(const Duration(seconds: 45));
+      debugPrint('[Korko Audio Linux] Buscando con yt-dlp (cookies brave): $query');
+      var res = await _runYtDlp(query, template, useBraveCookies: true);
+
+      if (res.exitCode != 0) {
+        debugPrint('[Korko Audio Linux] Reintentando sin cookies: ${res.stderr}');
+        res = await _runYtDlp(query, template, useBraveCookies: false);
+      }
 
       if (res.exitCode != 0) {
         debugPrint('[Korko Audio Linux] error: ${res.stderr}');
