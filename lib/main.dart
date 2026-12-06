@@ -342,7 +342,10 @@ class _MainScreenState extends State<MainScreen> {
     final proc = await Process.start('/usr/bin/mpv', args);
     _linuxAudioProc = proc;
     if (!mounted) return;
-    setState(() => _isPlaying = true);
+    setState(() {
+      _isPlaying = true;
+      _isLoadingAudio = false;
+    });
 
     unawaited(proc.exitCode.then((exitCode) {
       if (!mounted) return;
@@ -640,7 +643,12 @@ class _MainScreenState extends State<MainScreen> {
 
     _playerStateSub = _player.playerStateStream.listen((state) {
       if (!mounted) return;
-      setState(() => _isPlaying = state.playing);
+      setState(() {
+        _isPlaying = state.playing;
+        if (state.playing) {
+          _isLoadingAudio = false;
+        }
+      });
 
       if (state.processingState == ProcessingState.completed) {
         _recordCurrentListeningProgress(forceCompleted: true);
@@ -660,6 +668,7 @@ class _MainScreenState extends State<MainScreen> {
     setState(() {
       _progress = 0.0;
       _isPlaying = true;
+      _isLoadingAudio = false;
     });
     if (Platform.isLinux) {
       final path = _lastLinuxFilePath;
@@ -715,6 +724,8 @@ class _MainScreenState extends State<MainScreen> {
           _lastLinuxFilePath = filePath;
           if (autoPlay) {
             await _playLinuxFile(filePath, startAt: Duration.zero);
+          } else if (mounted && token == _loadToken) {
+            setState(() => _isLoadingAudio = false);
           }
           return;
         }
@@ -731,13 +742,21 @@ class _MainScreenState extends State<MainScreen> {
             setState(() => _totalDuration = dur);
           }
           if (autoPlay) {
-            setState(() => _isPlaying = true);
+            setState(() {
+              _isPlaying = true;
+              _isLoadingAudio = false;
+            });
             await _player.play();
+          } else if (mounted && token == _loadToken) {
+            setState(() => _isLoadingAudio = false);
           }
         } catch (e) {
           debugPrint('[Korko] Error en just_audio: $e');
           if (mounted && token == _loadToken) {
-            setState(() => _isPlaying = false);
+            setState(() {
+              _isPlaying = false;
+              _isLoadingAudio = false;
+            });
             messenger.showSnackBar(
               SnackBar(
                 content: Text(
@@ -752,7 +771,10 @@ class _MainScreenState extends State<MainScreen> {
       }
 
       if (mounted && token == _loadToken) {
-        setState(() => _isPlaying = false);
+        setState(() {
+          _isPlaying = false;
+          _isLoadingAudio = false;
+        });
         messenger.showSnackBar(
           SnackBar(
             content: Text(
@@ -765,7 +787,10 @@ class _MainScreenState extends State<MainScreen> {
     } catch (e) {
       debugPrint('[Korko] Error reproduciendo "${song.title}": $e');
       if (mounted && token == _loadToken) {
-        setState(() => _isPlaying = false);
+        setState(() {
+          _isPlaying = false;
+          _isLoadingAudio = false;
+        });
         messenger.showSnackBar(
           SnackBar(
             content: Text(
@@ -814,7 +839,10 @@ class _MainScreenState extends State<MainScreen> {
         await _loadSong(_currentSong, autoPlay: true);
       }
     } else {
-      setState(() => _isPlaying = true);
+      setState(() {
+        _isPlaying = true;
+        _isLoadingAudio = false;
+      });
       try {
         await _player.play();
       } catch (_) {}
