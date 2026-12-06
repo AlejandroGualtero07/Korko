@@ -250,6 +250,7 @@ class _MainScreenState extends State<MainScreen> {
   Process? _linuxAudioProc;
   bool _manualStopLinux = false;
   String? _lastLinuxFilePath;
+  Duration _linuxStartOffset = Duration.zero;
 
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration?>? _durationSub;
@@ -318,20 +319,27 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _playLinuxFile(String filePath) async {
+  Future<void> _playLinuxFile(
+    String filePath, {
+    Duration startAt = Duration.zero,
+  }) async {
     await _stopLinuxAudio(manual: true);
     _manualStopLinux = false;
     _lastLinuxFilePath = filePath;
-    final proc = await Process.start(
-      '/usr/bin/mpv',
-      [
-        '--no-video',
-        '--cache=no',
-        '--demuxer-lavf-o=cache=no',
-        '--really-quiet',
-        filePath,
-      ],
-    );
+    _linuxStartOffset = startAt;
+    _currentPos = startAt;
+
+    final startSeconds = max(0, startAt.inSeconds);
+    final args = <String>[
+      '--no-video',
+      '--cache=no',
+      '--demuxer-lavf-o=cache=no',
+      '--really-quiet',
+      if (startSeconds > 0) '--start=$startSeconds',
+      filePath,
+    ];
+
+    final proc = await Process.start('/usr/bin/mpv', args);
     _linuxAudioProc = proc;
     if (!mounted) return;
     setState(() => _isPlaying = true);
@@ -648,6 +656,7 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _replayCurrentSong() async {
     _currentPos = Duration.zero;
     _lastSeenStreamPos = Duration.zero;
+    _linuxStartOffset = Duration.zero;
     setState(() {
       _progress = 0.0;
       _isPlaying = true;
@@ -655,7 +664,7 @@ class _MainScreenState extends State<MainScreen> {
     if (Platform.isLinux) {
       final path = _lastLinuxFilePath;
       if (path != null && File(path).existsSync()) {
-        await _playLinuxFile(path);
+        await _playLinuxFile(path, startAt: Duration.zero);
       } else {
         await _loadSong(_currentSong, autoPlay: true);
       }
@@ -673,6 +682,7 @@ class _MainScreenState extends State<MainScreen> {
 
     _currentPos = Duration.zero;
     _lastSeenStreamPos = Duration.zero;
+    _linuxStartOffset = Duration.zero;
 
     setState(() {
       _isLoadingAudio = true;
@@ -702,10 +712,9 @@ class _MainScreenState extends State<MainScreen> {
 
       if (filePath != null && filePath.isNotEmpty) {
         if (Platform.isLinux) {
+          _lastLinuxFilePath = filePath;
           if (autoPlay) {
-            await _playLinuxFile(filePath);
-          } else {
-            _lastLinuxFilePath = filePath;
+            await _playLinuxFile(filePath, startAt: Duration.zero);
           }
           return;
         }
@@ -776,6 +785,7 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _togglePlay() async {
     if (Platform.isLinux) {
       if (_isPlaying || _linuxAudioProc != null) {
+        _linuxStartOffset = _currentPos;
         await _stopLinuxAudio(manual: true);
         if (mounted) setState(() => _isPlaying = false);
         return;
@@ -783,7 +793,7 @@ class _MainScreenState extends State<MainScreen> {
       if (_isLoadingAudio) return;
       final path = _lastLinuxFilePath;
       if (path != null && File(path).existsSync()) {
-        await _playLinuxFile(path);
+        await _playLinuxFile(path, startAt: _linuxStartOffset);
       } else {
         await _loadSong(_currentSong, autoPlay: true);
       }
@@ -972,7 +982,7 @@ class _MainScreenState extends State<MainScreen> {
       _overrideSong = prevSong;
     });
     await _persistCurrentSongState(prevSong, prevIdx);
-    await _loadSong(prevSong, autoPlay: _isPlaying);
+    await _loadSong(prevSong, autoPlay: true);
   }
 
   Future<void> _seekTo(double value) async {
@@ -989,13 +999,22 @@ class _MainScreenState extends State<MainScreen> {
 
     _currentPos = targetPos;
     _lastSeenStreamPos = targetPos;
+    _linuxStartOffset = targetPos;
     _applyClockUpdate(targetPos);
 
-    if (!Platform.isLinux) {
-      try {
-        await _player.seek(targetPos);
-      } catch (_) {}
+    if (Platform.isLinux) {
+      final path = _lastLinuxFilePath;
+      if (path != null && File(path).existsSync()) {
+        await _playLinuxFile(path, startAt: targetPos);
+      }
+      return;
     }
+
+    try {
+      if (_player.audioSource != null) {
+        await _player.seek(targetPos);
+      }
+    } catch (_) {}
   }
 
   Widget _buildProfileChip(Color glowColor, String displayUserName) {
@@ -1381,7 +1400,7 @@ class _MainScreenState extends State<MainScreen> {
                               onToggleRepeat: _toggleRepeat,
                               onToggleShuffle: _toggleShuffle,
                               onToggleLike: () => _toggleLike(activeSong),
-                              onNext: () => _playNextSong(autoPlay: _isPlaying),
+                              onNext: () => _playNextSong(autoPlay: true),
                               onPrevious: _playPreviousSong,
                               onSeek: _seekTo,
                             ),
