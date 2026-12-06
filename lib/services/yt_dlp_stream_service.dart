@@ -1,0 +1,134 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+
+class YtDlpStreamService {
+  const YtDlpStreamService();
+
+  static const String tempPrefix = 'korko_track_';
+
+  Future<void> cleanupTempFiles() async {
+    try {
+      final Directory targetDir = Platform.isLinux
+          ? Directory('/tmp')
+          : await getTemporaryDirectory();
+
+      if (!await targetDir.exists()) return;
+
+      await for (final entity in targetDir.list()) {
+        if (entity is File && entity.path.contains(tempPrefix)) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<String?> downloadAudioToTemp({
+    required String title,
+    required String artist,
+  }) async {
+    final cleanTitle =
+        title.replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '').trim();
+    final cleanArtist =
+        artist.replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '').trim();
+    final searchQuery = '$cleanTitle $cleanArtist'.trim();
+    if (searchQuery.isEmpty) return null;
+
+    await cleanupTempFiles();
+
+    if (Platform.isLinux) {
+      return _fetchAudioLinux(searchQuery);
+    } else {
+      return _fetchAudioMobile(searchQuery);
+    }
+  }
+
+  Future<String?> _fetchAudioLinux(String searchQuery) async {
+    final query = 'ytsearch1:$searchQuery';
+    const template = '/tmp/korko_track_%(ext)s';
+
+    try {
+      debugPrint('[Korko Audio Linux] Buscando con yt-dlp: $query');
+      final res = await Process.run(
+        'yt-dlp',
+        [
+          '-f',
+          'bestaudio[ext=m4a]/bestaudio',
+          '--no-playlist',
+          '--no-warnings',
+          '-o',
+          template,
+          query,
+        ],
+        runInShell: false,
+      ).timeout(const Duration(seconds: 45));
+
+      if (res.exitCode != 0) {
+        debugPrint('[Korko Audio Linux] error: ${res.stderr}');
+        return null;
+      }
+
+      final tmpDir = Directory('/tmp');
+      final matches = tmpDir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.contains(tempPrefix))
+          .toList();
+
+      if (matches.isEmpty) return null;
+      matches.sort((a, b) => b.lengthSync().compareTo(a.lengthSync()));
+      final bestFile = matches.first;
+      if (!await bestFile.exists() || await bestFile.length() == 0) {
+        return null;
+      }
+
+      debugPrint('[Korko Audio Linux] Archivo listo: ${bestFile.path}');
+      return bestFile.path;
+    } catch (e) {
+      debugPrint('[Korko Audio Linux] Error: $e');
+      return null;
+    }
+  }
+
+  Future<String?> _fetchAudioMobile(String searchQuery) async {
+    final yt = YoutubeExplode();
+    try {
+      debugPrint('[Korko Audio Mobile] Buscando en YouTube Dart: $searchQuery');
+      final searchResult = await yt.search.search(searchQuery);
+      if (searchResult.isEmpty) {
+        return null;
+      }
+
+      final video = searchResult.first;
+      final manifest = await yt.videos.streamsClient.getManifest(video.id);
+      final audioStreamInfo = manifest.audioOnly.withHighestBitrate();
+
+      final stream = yt.videos.streamsClient.get(audioStreamInfo);
+
+      final tempDir = await getTemporaryDirectory();
+      final filePath =
+          '${tempDir.path}/$tempPrefix${DateTime.now().millisecondsSinceEpoch}.${audioStreamInfo.container.name}';
+      final file = File(filePath);
+
+      final output = file.openWrite();
+      await stream.pipe(output);
+      await output.flush();
+      await output.close();
+
+      if (!await file.exists() || await file.length() == 0) {
+        return null;
+      }
+
+      debugPrint('[Korko Audio Mobile] Archivo listo: $filePath');
+      return filePath;
+    } catch (e) {
+      debugPrint('[Korko Audio Mobile] Error extrayendo audio: $e');
+      return null;
+    } finally {
+      yt.close();
+    }
+  }
+}
