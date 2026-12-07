@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+
 
 class YtDlpStreamService {
   const YtDlpStreamService();
@@ -119,76 +119,81 @@ class YtDlpStreamService {
     }
   }
 
-  Future<StreamManifest?> _getManifestWithFallback(
-    YoutubeExplode yt,
-    VideoId videoId,
-  ) async {
-    final clientSets = <List<YoutubeApiClient>>[
-      [YoutubeApiClient.androidVr],
-      [YoutubeApiClient.ios],
-      [YoutubeApiClient.tv],
-    ];
-
-    for (final clients in clientSets) {
-      try {
-        final manifest = await yt.videos.streamsClient
-            .getManifest(videoId, ytClients: clients)
-            .timeout(const Duration(seconds: 12));
-        if (manifest.audioOnly.isNotEmpty) {
-          return manifest;
-        }
-      } catch (e) {
-        debugPrint(
-          '[Korko Audio Mobile] Intento manifest fallido ($clients): $e',
-        );
-      }
-    }
-    return null;
-  }
-
   Future<String?> _fetchAudioMobile(
     String searchQuery, {
     required String title,
     required String artist,
   }) async {
     final tempDir = await getTemporaryDirectory();
-    final yt = YoutubeExplode();
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 12);
 
-    try {
-      debugPrint('[Korko Audio Mobile] Buscando en YouTube: $searchQuery');
-      final searchResult = await yt.search
-          .search(searchQuery)
-          .timeout(const Duration(seconds: 15));
+    final instances = [
+      'vid.puffyan.us',
+      'invidious.nerdvpn.de',
+      'inv.tux.pizza',
+    ];
 
-      if (searchResult.isNotEmpty) {
-        for (final video in searchResult.take(3)) {
-          final manifest = await _getManifestWithFallback(yt, video.id);
-          if (manifest != null && manifest.audioOnly.isNotEmpty) {
-            final audioStreamInfo = manifest.audioOnly.withHighestBitrate();
-            final stream = yt.videos.streamsClient.get(audioStreamInfo);
+    for (final host in instances) {
+      try {
+        debugPrint('[Korko Mobile Invidious] Consultando en $host: $searchQuery');
+        final searchUri = Uri.https(host, '/api/v1/search', {'q': searchQuery, 'type': 'video'});
+        final req = await client.getUrl(searchUri).timeout(const Duration(seconds: 8));
+        final res = await req.close().timeout(const Duration(seconds: 8));
 
-            final filePath =
-                '${tempDir.path}/$tempPrefix${DateTime.now().millisecondsSinceEpoch}.${audioStreamInfo.container.name}';
+        if (res.statusCode != 200) continue;
+        final body = await res.transform(utf8.decoder).join();
+        final decoded = jsonDecode(body);
+
+        if (decoded is! List || decoded.isEmpty) continue;
+        final videoId = decoded.first['videoId']?.toString();
+        if (videoId == null || videoId.isEmpty) continue;
+
+        final videoUri = Uri.https(host, '/api/v1/videos/$videoId');
+        final vReq = await client.getUrl(videoUri).timeout(const Duration(seconds: 8));
+        final vRes = await vReq.close().timeout(const Duration(seconds: 8));
+
+        if (vRes.statusCode != 200) continue;
+        final vBody = await vRes.transform(utf8.decoder).join();
+        final vDecoded = jsonDecode(vBody);
+
+        final adaptive = vDecoded['adaptiveFormats'] as List?;
+        if (adaptive == null || adaptive.isEmpty) continue;
+
+        String? streamUrl;
+        for (final item in adaptive) {
+          final type = item['type']?.toString() ?? '';
+          if (type.contains('audio')) {
+            streamUrl = item['url']?.toString();
+            break;
+          }
+        }
+
+        if (streamUrl != null && streamUrl.isNotEmpty) {
+          final downloadReq = await client.getUrl(Uri.parse(streamUrl)).timeout(const Duration(seconds: 12));
+          final downloadRes = await downloadReq.close().timeout(const Duration(seconds: 12));
+
+          if (downloadRes.statusCode == 200) {
+            final filePath = '${tempDir.path}/$tempPrefix${DateTime.now().millisecondsSinceEpoch}.m4a';
             final file = File(filePath);
-            final output = file.openWrite();
+            final sink = file.openWrite();
+            await downloadRes.pipe(sink).timeout(const Duration(seconds: 30));
+            await sink.flush();
+            await sink.close();
 
-            await stream.pipe(output).timeout(const Duration(seconds: 40));
-            await output.flush();
-            await output.close();
-
-            if (await file.exists() && await file.length() > 500000) {
-              debugPrint('[Korko Audio Mobile] Canción completa lista: $filePath');
+            if (await file.exists() && await file.length() > 200000) {
+              debugPrint('[Korko Mobile] Canción descargada exitosamente: $filePath');
+              client.close(force: true);
               return filePath;
             }
           }
         }
+      } catch (e) {
+        debugPrint('[Korko Mobile] Falló intento en $host: $e');
       }
-    } catch (e) {
-      debugPrint('[Korko Audio Mobile] Error obteniendo audio YT: $e');
-    } finally {
-      yt.close();
     }
 
+    client.close(force: true);
     return null;
   }
 }
