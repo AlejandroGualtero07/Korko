@@ -8,10 +8,6 @@ class YtDlpStreamService {
   const YtDlpStreamService();
 
   static const String tempPrefix = 'korko_track_';
-  static const String _proxyBaseUrl = String.fromEnvironment(
-    'KORKO_AUDIO_PROXY_URL',
-    defaultValue: '',
-  );
 
   Future<void> cleanupTempFiles() async {
     try {
@@ -45,9 +41,9 @@ class YtDlpStreamService {
     await cleanupTempFiles();
 
     if (Platform.isLinux) {
-      return _fetchAudioLinux(searchQuery);
+      return await _fetchAudioLinux(searchQuery);
     } else {
-      return _fetchAudioMobile(
+      return await _fetchAudioMobile(
         searchQuery,
         title: cleanTitle,
         artist: cleanArtist,
@@ -135,8 +131,8 @@ class YtDlpStreamService {
         return null;
       }
 
-      final req = await client.getUrl(uri).timeout(const Duration(seconds: 10));
-      final res = await req.close().timeout(const Duration(seconds: 10));
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 8));
+      final res = await req.close().timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return null;
 
       final filePath =
@@ -161,68 +157,7 @@ class YtDlpStreamService {
     }
   }
 
-  Future<String?> _fetchFromCustomProxy({
-    required HttpClient client,
-    required String title,
-    required String artist,
-    required String searchQuery,
-    required Directory tempDir,
-  }) async {
-    final base = _proxyBaseUrl.trim();
-    if (base.isEmpty) return null;
-
-    try {
-      final normalized =
-          base.endsWith('/') ? base.substring(0, base.length - 1) : base;
-      final uri = Uri.parse('$normalized/stream').replace(
-        queryParameters: {
-          'title': title,
-          'artist': artist,
-          'q': searchQuery,
-        },
-      );
-
-      final req = await client.getUrl(uri).timeout(const Duration(seconds: 10));
-      final res = await req.close().timeout(const Duration(seconds: 10));
-      if (res.statusCode != 200) return null;
-
-      final contentType = res.headers.contentType?.mimeType ?? '';
-      if (contentType.startsWith('audio/')) {
-        final ext = contentType.contains('mpeg') ? 'mp3' : 'm4a';
-        final filePath =
-            '${tempDir.path}/$tempPrefix${DateTime.now().millisecondsSinceEpoch}.$ext';
-        final file = File(filePath);
-        final sink = file.openWrite();
-        await res.pipe(sink).timeout(const Duration(seconds: 30));
-        await sink.flush();
-        await sink.close();
-        if (await file.exists() && await file.length() > 100000) {
-          return filePath;
-        }
-        return null;
-      }
-
-      final body = await res.transform(utf8.decoder).join();
-      final decoded = jsonDecode(body);
-      if (decoded is Map<String, dynamic>) {
-        final audioUrl = decoded['url']?.toString().trim() ?? '';
-        if (audioUrl.isNotEmpty) {
-          return await _downloadUrlToFile(
-            client: client,
-            url: audioUrl,
-            tempDir: tempDir,
-            extension: 'm4a',
-            minBytes: 100000,
-          );
-        }
-      }
-    } catch (e) {
-      debugPrint('[Korko Mobile Proxy] Error: $e');
-    }
-    return null;
-  }
-
-  Future<String?> _fetchFromInvidious({
+  Future<String?> _fetchFromInvidiousPool({
     required HttpClient client,
     required String searchQuery,
     required Directory tempDir,
@@ -230,19 +165,24 @@ class YtDlpStreamService {
     const instances = <String>[
       'inv.tux.pizza',
       'invidious.nerdvpn.de',
+      'yewtu.be',
+      'invidious.drgns.space',
+      'inv.nadeko.net',
+      'invidious.privacydev.net',
       'vid.puffyan.us',
+      'invidious.no-bo.fr',
     ];
 
     for (final host in instances) {
       try {
-        debugPrint('[Korko Mobile Invidious] Probando $host: $searchQuery');
+        debugPrint('[Korko Mobile Pool] Rotando a $host: $searchQuery');
         final searchUri = Uri.https(host, '/api/v1/search', {
           'q': searchQuery,
           'type': 'video',
         });
         final req =
-            await client.getUrl(searchUri).timeout(const Duration(seconds: 6));
-        final res = await req.close().timeout(const Duration(seconds: 6));
+            await client.getUrl(searchUri).timeout(const Duration(seconds: 3));
+        final res = await req.close().timeout(const Duration(seconds: 3));
         if (res.statusCode != 200) continue;
 
         final body = await res.transform(utf8.decoder).join();
@@ -256,8 +196,8 @@ class YtDlpStreamService {
 
         final videoUri = Uri.https(host, '/api/v1/videos/$videoId');
         final vReq =
-            await client.getUrl(videoUri).timeout(const Duration(seconds: 6));
-        final vRes = await vReq.close().timeout(const Duration(seconds: 6));
+            await client.getUrl(videoUri).timeout(const Duration(seconds: 4));
+        final vRes = await vReq.close().timeout(const Duration(seconds: 4));
         if (vRes.statusCode != 200) continue;
 
         final vBody = await vRes.transform(utf8.decoder).join();
@@ -288,12 +228,12 @@ class YtDlpStreamService {
             minBytes: 200000,
           );
           if (downloaded != null) {
-            debugPrint('[Korko Mobile Invidious] Descargado: $downloaded');
+            debugPrint('[Korko Mobile Pool] Éxito en $host: $downloaded');
             return downloaded;
           }
         }
       } catch (e) {
-        debugPrint('[Korko Mobile Invidious] Fallo en $host: $e');
+        debugPrint('[Korko Mobile Pool] Instancia $host sin respuesta: $e');
       }
     }
     return null;
@@ -312,8 +252,8 @@ class YtDlpStreamService {
         'limit': '5',
       });
 
-      final req = await client.getUrl(uri).timeout(const Duration(seconds: 8));
-      final res = await req.close().timeout(const Duration(seconds: 8));
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 6));
+      final res = await req.close().timeout(const Duration(seconds: 6));
       if (res.statusCode != 200) return null;
 
       final body = await res.transform(utf8.decoder).join();
@@ -353,24 +293,15 @@ class YtDlpStreamService {
   }) async {
     final tempDir = await getTemporaryDirectory();
     final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 8);
+    client.connectionTimeout = const Duration(seconds: 5);
 
     try {
-      final fromProxy = await _fetchFromCustomProxy(
-        client: client,
-        title: title,
-        artist: artist,
-        searchQuery: searchQuery,
-        tempDir: tempDir,
-      );
-      if (fromProxy != null) return fromProxy;
-
-      final fromInvidious = await _fetchFromInvidious(
+      final fromPool = await _fetchFromInvidiousPool(
         client: client,
         searchQuery: searchQuery,
         tempDir: tempDir,
       );
-      if (fromInvidious != null) return fromInvidious;
+      if (fromPool != null) return fromPool;
 
       final fallbackQuery = artist.isNotEmpty ? '$title $artist' : searchQuery;
       return await _fetchFallbackFromItunes(
